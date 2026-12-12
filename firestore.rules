@@ -1,0 +1,359 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userExists() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function hasRole(roles) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in roles)
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isActive', true) != false;
+    }
+
+    function callerRole() {
+      return userExists()
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
+        : null;
+    }
+
+    function hasValidInvite(email, role) {
+      return isSignedIn()
+        && request.auth.token.email != null
+        && email == request.auth.token.email.lower()
+        && exists(/databases/$(database)/documents/staffInvites/$(email))
+        && get(/databases/$(database)/documents/staffInvites/$(email)).data.role == role;
+    }
+
+    // USERS: Own profile read; Manager/Admin read & provision staff.
+    // Customers cannot self-promote. First Admin can bootstrap ONLY when systemConfig/adminBootstrap does not exist.
+    match /users/{uid} {
+      allow get: if isSignedIn() && (request.auth.uid == uid || hasRole(['manager', 'admin']));
+      allow list: if hasRole(['manager', 'admin']);
+      allow create: if (
+          isSignedIn()
+          && request.auth.uid == uid
+          && request.resource.data.uid == uid
+          && request.resource.data.role == 'customer'
+          && (!('isActive' in request.resource.data) || request.resource.data.isActive == true)
+        )
+        || (
+          isSignedIn()
+          && request.auth.uid == uid
+          && request.resource.data.uid == uid
+          && request.resource.data.role == 'admin'
+          && !exists(/databases/$(database)/documents/systemConfig/adminBootstrap)
+          && existsAfter(/databases/$(database)/documents/systemConfig/adminBootstrap)
+        )
+        || (
+          isSignedIn()
+          && request.auth.uid == uid
+          && request.resource.data.uid == uid
+          && request.resource.data.role in ['waiter', 'kitchen', 'cashier', 'manager']
+          && hasValidInvite(request.resource.data.email, request.resource.data.role)
+        )
+        || hasRole(['admin'])
+        || (hasRole(['manager']) && request.resource.data.role in ['customer', 'waiter', 'kitchen', 'cashier']);
+
+      allow update: if hasRole(['admin'])
+        || (hasRole(['manager']) && resource.data.role != 'admin' && request.resource.data.role in ['customer', 'waiter', 'kitchen', 'cashier'])
+        || (
+          isSignedIn()
+          && request.auth.uid == uid
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['isActive', 'uid'])
+          && (
+            !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role'])
+            || (
+              request.resource.data.role in ['waiter', 'kitchen', 'cashier', 'manager']
+              && hasValidInvite(request.resource.data.email, request.resource.data.role)
+            )
+          )
+        );
+      allow delete: if hasRole(['admin']) && uid != request.auth.uid;
+    }
+
+    // STAFF INVITES: Admin/Manager issue invites; invited user can read/consume their own email doc.
+    match /staffInvites/{email} {
+      allow get: if hasRole(['manager', 'admin'])
+        || (isSignedIn() && request.auth.token.email != null && request.auth.token.email.lower() == email);
+      allow list: if hasRole(['manager', 'admin']);
+      allow create, update: if hasRole(['admin'])
+        || (hasRole(['manager']) && request.resource.data.role in ['waiter', 'kitchen', 'cashier']);
+      allow delete: if hasRole(['manager', 'admin'])
+        || (isSignedIn() && request.auth.token.email != null && request.auth.token.email.lower() == email);
+    }
+
+    // TABLE TOKENS: Secret QR lookup docs keyed by qrToken (listing blocked so tokens cannot be enumerated).
+    match /tableTokens/{qrToken} {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create, delete: if hasRole(['manager', 'admin']);
+      allow update: if hasRole(['waiter', 'cashier', 'manager', 'admin'])
+        || (
+          isSignedIn()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'activeSessionId', 'status', 'participantUids', 'sessionOrderIds', 'updatedAt'
+          ])
+          && request.resource.data.status in ['occupied', 'billed']
+          && request.resource.data.activeSessionId != null
+          && existsAfter(/databases/$(database)/documents/diningSessions/$(request.resource.data.activeSessionId))
+        );
+    }
+
+    // TABLES: Operational staff read; QR guests may only update table occupancy inside QR session transactions
+    // by supplying matching qrProof == resource.data.qrToken.
+    match /tables/{tableId} {
+      allow read: if hasRole(['waiter', 'kitchen', 'cashier', 'manager', 'admin']);
+      allow create, delete: if hasRole(['manager', 'admin']);
+      allow update: if hasRole(['waiter', 'cashier', 'manager', 'admin'])
+        || (
+          isSignedIn()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'activeSessionId', 'qrProof', 'updatedAt'])
+          && request.resource.data.qrProof == resource.data.qrToken
+          && request.resource.data.status in ['occupied', 'billed']
+          && request.resource.data.activeSessionId != null
+          && existsAfter(/databases/$(database)/documents/diningSessions/$(request.resource.data.activeSessionId))
+        );
+    }
+
+    // MENU: Publicly readable catalog; Manager/Admin edit catalog; authenticated orders decrement stock safely.
+    match /menu/{menuItemId} {
+      allow read: if true;
+      allow create, delete: if hasRole(['manager', 'admin']);
+      allow update: if hasRole(['manager', 'admin'])
+        || (
+          isSignedIn()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stockCount', 'inStock', 'updatedAt'])
+          && request.resource.data.stockCount >= 0
+          && request.resource.data.stockCount <= resource.data.stockCount
+        );
+    }
+
+    // INVENTORY (Ingredients): Readable by Kitchen, Cashier (at settlement), Manager, Admin; Kitchen/Cashier deduct stock during order flow.
+    match /inventory/{ingredientId} {
+      allow read: if hasRole(['kitchen', 'cashier', 'manager', 'admin']);
+      allow create, delete: if hasRole(['manager', 'admin']);
+      allow update: if hasRole(['manager', 'admin'])
+        || (
+          hasRole(['kitchen', 'cashier'])
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stockQuantity', 'updatedAt'])
+          && request.resource.data.stockQuantity >= 0
+          && request.resource.data.stockQuantity <= resource.data.stockQuantity
+        );
+    }
+
+    // DINING SESSIONS: Waiter, Cashier, Manager, Admin read; QR guests read sessions they joined,
+    // and can join an active session by presenting matching qrProof == tables/{tableId}.qrToken.
+    match /diningSessions/{sessionId} {
+      allow read: if hasRole(['waiter', 'cashier', 'manager', 'admin'])
+        || (isSignedIn() && 'participantUids' in resource.data && request.auth.uid in resource.data.participantUids);
+      allow create: if hasRole(['waiter', 'manager', 'admin'])
+        || (
+          isSignedIn()
+          && 'participantUids' in request.resource.data
+          && request.auth.uid in request.resource.data.participantUids
+          && request.resource.data.status == 'ACTIVE'
+          && request.resource.data.paymentStatus == 'UNPAID'
+        );
+      allow update: if hasRole(['cashier', 'manager', 'admin'])
+        || (
+          hasRole(['waiter'])
+          && request.resource.data.paymentStatus != 'PAID'
+          && (
+            request.resource.data.status != 'CLOSED'
+            || !('orderIds' in resource.data)
+            || resource.data.orderIds.size() == 0
+          )
+        )
+        || (
+          isSignedIn()
+          && resource.data.status != 'CLOSED'
+          && (
+            (
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['participantUids', 'qrProof', 'updatedAt'])
+              && request.auth.uid in request.resource.data.participantUids
+              && (!('participantUids' in resource.data) || request.resource.data.participantUids.hasAll(resource.data.participantUids))
+              && 'qrProof' in request.resource.data
+              && request.resource.data.qrProof == get(/databases/$(database)/documents/tables/$(resource.data.tableId)).data.qrToken
+            )
+            || (
+              'participantUids' in resource.data
+              && request.auth.uid in resource.data.participantUids
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'participantUids', 'items', 'orderIds', 'subtotal', 'tax', 'total', 'status', 'billRequestedAt', 'billedAt', 'updatedAt'
+              ])
+              && request.resource.data.status in ['ACTIVE', 'BILL_REQUESTED']
+              && request.resource.data.paymentStatus == 'UNPAID'
+            )
+          )
+        );
+      allow delete: if hasRole(['admin']);
+    }
+
+    // ORDERS: Role-scoped read; validated creation; controlled state transitions per staff role.
+    match /orders/{orderId} {
+      allow read: if hasRole(['waiter', 'kitchen', 'cashier', 'manager', 'admin'])
+        || (isSignedIn() && (
+          ('customerUid' in resource.data && resource.data.customerUid == request.auth.uid)
+          || ('participantUids' in resource.data && request.auth.uid in resource.data.participantUids)
+        ));
+      allow create: if (
+          hasRole(['waiter', 'manager', 'admin'])
+          && request.resource.data.fulfillmentStatus == 'PLACED'
+          && request.resource.data.paymentStatus == 'UNPAID'
+          && request.resource.data.total > 0
+        )
+        || (
+          isSignedIn()
+          && request.resource.data.customerUid == request.auth.uid
+          && request.resource.data.fulfillmentStatus == 'PLACED'
+          && request.resource.data.paymentStatus == 'UNPAID'
+          && request.resource.data.subtotal >= 0
+          && request.resource.data.tax >= 0
+          && request.resource.data.total > 0
+        );
+      allow update: if hasRole(['manager', 'admin'])
+        || (
+          hasRole(['cashier'])
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status', 'fulfillmentStatus', 'paymentStatus', 'paymentId', 'paymentMethod',
+            'receiptNumber', 'ingredientsDeducted', 'paidAt', 'updatedAt', 'logs'
+          ])
+          && request.resource.data.paymentStatus == 'PAID'
+        )
+        || (
+          hasRole(['kitchen'])
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status', 'fulfillmentStatus', 'ingredientsDeducted', 'updatedAt', 'logs'
+          ])
+          && (
+            (resource.data.fulfillmentStatus in ['PLACED', 'NEW'] && request.resource.data.fulfillmentStatus == 'ACCEPTED')
+            || (resource.data.fulfillmentStatus == 'ACCEPTED' && request.resource.data.fulfillmentStatus == 'PREPARING')
+            || (resource.data.fulfillmentStatus in ['PREPARING', 'KITCHEN_PREPARING'] && request.resource.data.fulfillmentStatus == 'READY')
+          )
+        )
+        || (
+          hasRole(['waiter'])
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status', 'fulfillmentStatus', 'updatedAt', 'logs'
+          ])
+          && resource.data.fulfillmentStatus in ['READY', 'ORDER_READY']
+          && request.resource.data.fulfillmentStatus == 'SERVED'
+        )
+        || (
+          isSignedIn()
+          && 'diningSessionId' in resource.data
+          && resource.data.diningSessionId != null
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['participantUids'])
+          && (!('participantUids' in resource.data) || request.resource.data.participantUids.hasAll(resource.data.participantUids))
+          && request.auth.uid in getAfter(/databases/$(database)/documents/diningSessions/$(resource.data.diningSessionId)).data.participantUids
+        );
+      allow delete: if hasRole(['admin']);
+    }
+
+    // PAYMENTS: Cashier, Manager, Admin manage settlements; Customer reads own payment history.
+    match /payments/{paymentId} {
+      allow read: if hasRole(['cashier', 'manager', 'admin'])
+        || (isSignedIn() && 'customerUid' in resource.data && resource.data.customerUid == request.auth.uid);
+      allow create: if hasRole(['cashier', 'manager', 'admin'])
+        && request.resource.data.processedByUid == request.auth.uid
+        && request.resource.data.amount >= 0
+        && request.resource.data.paymentStatus == 'SUCCESS';
+      allow update: if hasRole(['cashier', 'manager', 'admin']);
+      allow delete: if hasRole(['admin']);
+    }
+
+    // RESERVATIONS: Customer creates/cancels own booking backed by lock doc; Staff manage check-ins/status.
+    match /reservations/{reservationId} {
+      allow read: if hasRole(['waiter', 'manager', 'admin'])
+        || (isSignedIn() && 'customerUid' in resource.data && resource.data.customerUid == request.auth.uid);
+      allow create: if isSignedIn()
+        && request.resource.data.customerUid == request.auth.uid
+        && request.resource.data.status == 'PENDING'
+        && 'lockDocId' in request.resource.data
+        && existsAfter(/databases/$(database)/documents/reservationLocks/$(request.resource.data.lockDocId));
+      allow update: if hasRole(['waiter', 'manager', 'admin'])
+        || (
+          isSignedIn()
+          && 'customerUid' in resource.data
+          && resource.data.customerUid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'cancelReason', 'updatedAt'])
+          && request.resource.data.status == 'CANCELLED'
+        );
+      allow delete: if hasRole(['admin']);
+    }
+
+    // RESERVATION LOCKS: Atomic slot lock preventing double bookings on the same table/date/slot.
+    match /reservationLocks/{lockId} {
+      allow get: if isSignedIn();
+      allow list: if hasRole(['waiter', 'manager', 'admin']);
+      allow create: if isSignedIn() && !exists(/databases/$(database)/documents/reservationLocks/$(lockId));
+      allow delete: if hasRole(['waiter', 'manager', 'admin'])
+        || (
+          isSignedIn()
+          && exists(/databases/$(database)/documents/reservations/$(resource.data.reservationId))
+          && get(/databases/$(database)/documents/reservations/$(resource.data.reservationId)).data.customerUid == request.auth.uid
+        );
+      allow update: if false;
+    }
+
+    // SERVICE REQUESTS: Waiter, Cashier, Manager, Admin read/resolve; QR guests create/read for their session.
+    match /serviceRequests/{requestId} {
+      allow read: if hasRole(['waiter', 'cashier', 'manager', 'admin'])
+        || (isSignedIn() && 'participantUids' in resource.data && request.auth.uid in resource.data.participantUids);
+      allow create: if isSignedIn()
+        && (hasRole(['waiter', 'manager', 'admin']) || ('participantUids' in request.resource.data && request.auth.uid in request.resource.data.participantUids))
+        && request.resource.data.status == 'PENDING';
+      allow update: if hasRole(['waiter', 'cashier', 'manager', 'admin']);
+      allow delete: if hasRole(['admin']);
+    }
+
+    // STAFF ROSTER: Manager & Admin only.
+    match /staff/{staffId} {
+      allow read, create, update, delete: if hasRole(['manager', 'admin']);
+    }
+
+    // AUDIT LOGS: Append-only by authenticated actors; read by Manager & Admin only.
+    match /systemLogs/{logId} {
+      allow read: if hasRole(['manager', 'admin']);
+      allow create: if isSignedIn() && request.resource.data.actorUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // NOTIFICATIONS: Event-driven alerts for target user or role.
+    match /notifications/{notificationId} {
+      allow read: if isSignedIn() && (
+        ('targetUid' in resource.data && resource.data.targetUid == request.auth.uid)
+        || ('targetRoles' in resource.data && callerRole() != null && callerRole() in resource.data.targetRoles)
+      );
+      allow create: if isSignedIn();
+      allow update: if isSignedIn()
+        && (
+          ('targetUid' in resource.data && resource.data.targetUid == request.auth.uid)
+          || ('targetRoles' in resource.data && callerRole() != null && callerRole() in resource.data.targetRoles)
+        )
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read', 'readAt']);
+      allow delete: if hasRole(['admin']);
+    }
+
+    // SYSTEM CONFIG: Restaurant settings, tableDirectory (no qrToken), and immutable adminBootstrap marker.
+    match /systemConfig/{configId} {
+      allow read: if true;
+      allow create: if (
+          configId == 'adminBootstrap'
+          && isSignedIn()
+          && !exists(/databases/$(database)/documents/systemConfig/adminBootstrap)
+          && request.resource.data.adminUid == request.auth.uid
+        )
+        || (configId != 'adminBootstrap' && hasRole(['manager', 'admin']));
+      allow update: if configId != 'adminBootstrap' && hasRole(['manager', 'admin']);
+      allow delete: if false;
+    }
+  }
+}

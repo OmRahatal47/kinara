@@ -23,6 +23,11 @@ export default function Navbar({ onNavigate, onOpenAuth }) {
           className="flex items-center gap-2 cursor-pointer select-none shrink-0"
           onClick={() => handleNav('/')}
         >
+          <img
+            src="/favicon.svg?v=2"
+            alt="Kokan Kinara"
+            className="w-7 h-7 rounded-md shrink-0"
+          />
           <span className="text-lg font-bold tracking-tight text-neutral-900">
             Kokan Kinara
           </span>

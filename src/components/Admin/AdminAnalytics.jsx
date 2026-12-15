@@ -18,8 +18,28 @@ import {
   Flame,
   PieChart,
   PackageCheck,
-  X
+  X,
+  TrendingUp,
+  Sparkles,
+  AlertTriangle,
+  Clock
 } from 'lucide-react';
+import {
+  RevenueForecastChart,
+  HourlyRushChart,
+  DonutBreakdownChart,
+  HorizontalRankBarChart
+} from './AdminCharts';
+import {
+  buildPredictiveForecast,
+  buildHourlyDistribution,
+  buildPaymentMethodBreakdown,
+  predictDishStockouts,
+  predictIngredientDepletion,
+  computeReservationForecast,
+  buildOperationalInsights,
+  requestGeminiPredictiveBrief
+} from '../../utils/predictiveAnalytics';
 
 export default function AdminAnalytics() {
   const {
@@ -68,6 +88,20 @@ export default function AdminAnalytics() {
   const [restName, setRestName] = useState(systemConfig.restaurantName || 'Kokan Kinara');
   const [taxPercent, setTaxPercent] = useState(Math.round((systemConfig.taxRate || 0.05) * 100));
   const [configSaved, setConfigSaved] = useState(false);
+
+  // Optional Gemini Strategy Brief State (never required for local predictive models)
+  const [showGeminiBox, setShowGeminiBox] = useState(false);
+  const [geminiApiKey, setGeminiApiKey] = useState(() => {
+    try {
+      return sessionStorage.getItem('kk_gemini_key') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [geminiQuestion, setGeminiQuestion] = useState('');
+  const [geminiLoading, setGeminiLoading] = useState(false);
+  const [geminiError, setGeminiError] = useState('');
+  const [geminiAdvice, setGeminiAdvice] = useState('');
 
   // -------------------------------------------------------------
   // FULL REAL-TIME RESTAURANT ANALYTICS (NO FAKE DATA)
@@ -238,6 +272,100 @@ export default function AdminAnalytics() {
     };
   }, [tables, diningSessions, reservations, menu]);
 
+  // -------------------------------------------------------------
+  // CHARTS & PREDICTIVE AI ENGINE (100% REAL DATA, ZERO MOCKS)
+  // -------------------------------------------------------------
+  const forecastData = useMemo(() => buildPredictiveForecast(orders, 7), [orders]);
+  const hourlyData = useMemo(() => buildHourlyDistribution(orders), [orders]);
+  const paymentMix = useMemo(
+    () => buildPaymentMethodBreakdown(payments, orders),
+    [payments, orders]
+  );
+  const stockoutPredictions = useMemo(
+    () => predictDishStockouts(orders, menu),
+    [orders, menu]
+  );
+  const ingredientPredictions = useMemo(
+    () => predictIngredientDepletion(orders, inventory, menu),
+    [orders, inventory, menu]
+  );
+  const reservationForecast = useMemo(
+    () => computeReservationForecast(reservations, tables),
+    [reservations, tables]
+  );
+  const operationalInsights = useMemo(
+    () =>
+      buildOperationalInsights({
+        salesMetrics,
+        forecast: forecastData,
+        hourly: hourlyData,
+        stockoutPredictions,
+        ingredientPredictions,
+        reservationForecast,
+        topDishes: foodMetrics.topSellingDishes
+      }),
+    [
+      salesMetrics,
+      forecastData,
+      hourlyData,
+      stockoutPredictions,
+      ingredientPredictions,
+      reservationForecast,
+      foodMetrics.topSellingDishes
+    ]
+  );
+
+  const handleAskGemini = async (e) => {
+    e.preventDefault();
+    setGeminiError('');
+    setGeminiLoading(true);
+    try {
+      if (geminiApiKey.trim()) {
+        try {
+          sessionStorage.setItem('kk_gemini_key', geminiApiKey.trim());
+        } catch {
+          // ignore storage limits
+        }
+      }
+      const snapshot = {
+        totalOrders: salesMetrics.totalOrders,
+        totalRevenue: salesMetrics.totalRevenue,
+        dineInRevenue: salesMetrics.offlineRevenue,
+        onlineRevenue: salesMetrics.onlineRevenue,
+        averageOrderValue: Number(salesMetrics.averageOrderValue.toFixed(2)),
+        forecastConfidence: forecastData.confidence,
+        predictedNextDayRevenue: forecastData.nextDayRevenue,
+        projected7DayRevenue: forecastData.projected7DayRevenue,
+        peakHour: hourlyData.peakHour?.label || null,
+        topDishes: foodMetrics.topSellingDishes.slice(0, 5).map((d) => ({
+          name: d.name,
+          qty: d.quantitySold,
+          revenue: d.revenueGenerated
+        })),
+        atRiskStockItems: stockoutPredictions
+          .filter((d) => d.risk !== 'HEALTHY')
+          .slice(0, 6)
+          .map((d) => ({
+            name: d.name,
+            stockCount: d.stockCount,
+            dailyVelocity: d.dailyVelocity,
+            risk: d.risk
+          })),
+        upcomingReservedGuests: reservationForecast.upcomingGuests
+      };
+      const text = await requestGeminiPredictiveBrief({
+        apiKey: geminiApiKey,
+        snapshot,
+        question: geminiQuestion.trim()
+      });
+      setGeminiAdvice(text);
+    } catch (err) {
+      setGeminiError(err?.message || 'Could not generate Gemini strategy notes.');
+    } finally {
+      setGeminiLoading(false);
+    }
+  };
+
   const handleAddUser = async (e) => {
     e.preventDefault();
     if (!userName.trim()) return;
@@ -345,7 +473,8 @@ export default function AdminAnalytics() {
       {/* Navigation Tabs */}
       <div className="flex border-b border-neutral-200 mb-6 gap-2 overflow-x-auto">
         {[
-          { id: 'analytics', label: 'Sales & Revenue', icon: BarChart3 },
+          { id: 'analytics', label: 'Sales & Graphs', icon: BarChart3 },
+          { id: 'predictive', label: 'AI Predictive Analysis', icon: Sparkles },
           { id: 'food', label: 'Dish & Category Analytics', icon: Flame },
           { id: 'operations', label: 'Tables & Inventory', icon: UtensilsCrossed },
           { id: 'customers', label: 'Customer Insights', icon: Users },
@@ -512,12 +641,387 @@ export default function AdminAnalytics() {
               </div>
             )}
           </div>
+
+          <RevenueForecastChart
+            historical={forecastData.historical}
+            showForecast={false}
+            title="Daily Revenue Trend"
+            subtitle="Recorded daily revenue from active & completed Firestore orders"
+          />
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <DonutBreakdownChart
+              title="Channel Revenue Split"
+              subtitle="Live proportion of Dine-In vs Delivery vs Takeaway"
+              centerLabel="Sales"
+              emptyMessage="No sales recorded across channels yet."
+              segments={[
+                { label: 'Table Dine-In', value: salesMetrics.dineInRev, color: '#059669' },
+                { label: 'Online Delivery', value: salesMetrics.onlineDeliveryRev, color: '#171717' },
+                { label: 'Online Takeaway', value: salesMetrics.onlineTakeawayRev, color: '#d97706' }
+              ]}
+            />
+
+            <DonutBreakdownChart
+              title="Payment Method Mix"
+              subtitle="Recorded settlement share by Cash, UPI & Card"
+              centerLabel="Settled"
+              emptyMessage="No settled payments recorded yet."
+              segments={paymentMix.map((m, idx) => ({
+                label: m.label,
+                value: m.amount,
+                color: ['#171717', '#059669', '#d97706', '#525252'][idx % 4]
+              }))}
+            />
+          </div>
+
+          <HourlyRushChart bars={hourlyData.bars} peakHour={hourlyData.peakHour} />
+        </div>
+      )}
+
+      {/* TAB: AI PREDICTIVE ANALYSIS */}
+      {activeTab === 'predictive' && (
+        <div className="space-y-6">
+          <div className="bg-white rounded-xl border border-neutral-200 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-bold text-neutral-900">
+                  AI Predictive Demand & Inventory Forecasting
+                </h2>
+                <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-bold uppercase">
+                  Local Engine Active
+                </span>
+              </div>
+              <p className="text-xs text-neutral-500">
+                Real-time weighted regression, hourly rush clustering & stockout velocity computed directly from Firestore (no external API required).
+              </p>
+            </div>
+            <div className="text-right text-xs font-mono shrink-0 bg-neutral-50 px-3 py-2 rounded-lg border border-neutral-200">
+              <div className="font-bold text-neutral-900">Confidence: {forecastData.confidence}</div>
+              <div className="text-neutral-500">
+                {forecastData.totalOrdersAnalyzed} orders / {forecastData.activeDaysCount} active days
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white p-5 rounded-xl border border-neutral-200">
+              <span className="text-xs font-semibold text-neutral-500 block">
+                Predicted Next-Day Revenue
+              </span>
+              <div className="text-2xl font-bold text-neutral-900 font-mono mt-1">
+                {forecastData.hasData ? `₹${forecastData.nextDayRevenue.toFixed(0)}` : '—'}
+              </div>
+              <span className="text-xs text-neutral-500 mt-1 block">
+                {forecastData.hasData
+                  ? `Est. ~${forecastData.nextDayOrders} order(s) tomorrow`
+                  : 'Needs live order history'}
+              </span>
+            </div>
+
+            <div className="bg-white p-5 rounded-xl border border-neutral-200">
+              <span className="text-xs font-semibold text-neutral-500 block">
+                Projected 7-Day Revenue
+              </span>
+              <div className="text-2xl font-bold text-emerald-700 font-mono mt-1">
+                {forecastData.hasData ? `₹${forecastData.projected7DayRevenue.toFixed(0)}` : '—'}
+              </div>
+              <span className="text-xs text-neutral-500 mt-1 flex items-center gap-1">
+                <TrendingUp className="w-3.5 h-3.5" />
+                {forecastData.hasData
+                  ? `~${forecastData.projected7DayOrders} projected orders (${
+                      forecastData.trendDirection === 'up'
+                        ? 'upward trend'
+                        : forecastData.trendDirection === 'down'
+                          ? 'softening trend'
+                          : 'steady baseline'
+                    })`
+                  : 'Waiting for orders'}
+              </span>
+            </div>
+
+            <div className="bg-white p-5 rounded-xl border border-neutral-200">
+              <span className="text-xs font-semibold text-neutral-500 block">
+                Predicted Peak Kitchen Hour
+              </span>
+              <div className="text-2xl font-bold text-neutral-900 font-mono mt-1">
+                {hourlyData.peakHour ? hourlyData.peakHour.label : '—'}
+              </div>
+              <span className="text-xs text-neutral-500 mt-1 flex items-center gap-1">
+                <Clock className="w-3.5 h-3.5" />
+                {hourlyData.peakHour
+                  ? `${hourlyData.peakHour.orders} orders recorded at peak`
+                  : 'No hourly pattern yet'}
+              </span>
+            </div>
+
+            <div className="bg-white p-5 rounded-xl border border-neutral-200">
+              <span className="text-xs font-semibold text-neutral-500 block">
+                Stockout Risk Items
+              </span>
+              <div className="text-2xl font-bold text-rose-700 font-mono mt-1">
+                {
+                  stockoutPredictions.filter(
+                    (d) => d.risk === 'CRITICAL' || d.risk === 'OUT_OF_STOCK'
+                  ).length
+                }
+              </div>
+              <span className="text-xs text-neutral-500 mt-1 flex items-center gap-1">
+                <AlertTriangle className="w-3.5 h-3.5" />
+                {ingredientPredictions.filter((i) => i.status === 'CRITICAL').length} raw ingredient alert(s)
+              </span>
+            </div>
+          </div>
+
+          <RevenueForecastChart
+            historical={forecastData.historical}
+            forecast={forecastData.forecast}
+            showForecast={true}
+            title="7-Day Sales Forecast vs Historical Baseline"
+            subtitle="Solid line shows actual daily sales; dashed emerald line and band project the next 7 days"
+          />
+
+          <div className="bg-white rounded-xl border border-neutral-200 p-5 space-y-3">
+            <h3 className="text-sm font-bold text-neutral-900 flex items-center gap-1.5">
+              <Sparkles className="w-4 h-4 text-emerald-700" />
+              Automated Operational Signals
+            </h3>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {operationalInsights.map((insight, idx) => (
+                <div
+                  key={idx}
+                  className={`p-3.5 rounded-lg border text-xs space-y-1 ${
+                    insight.level === 'warning'
+                      ? 'bg-rose-50/70 border-rose-200 text-rose-900'
+                      : insight.level === 'positive'
+                        ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
+                        : 'bg-neutral-50 border-neutral-200 text-neutral-900'
+                  }`}
+                >
+                  <div className="font-bold">{insight.title}</div>
+                  <p className="opacity-85 leading-relaxed">{insight.detail}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="bg-white rounded-xl border border-neutral-200 p-5 space-y-3">
+              <div>
+                <h3 className="text-sm font-bold text-neutral-900">
+                  Menu Item Velocity & Stockout Forecast
+                </h3>
+                <p className="text-xs text-neutral-500">
+                  Estimated days of portion stock remaining at current sales pace
+                </p>
+              </div>
+              {stockoutPredictions.length === 0 ? (
+                <div className="text-xs text-neutral-500 py-8 text-center">No menu items found.</div>
+              ) : (
+                <div className="overflow-x-auto max-h-80 overflow-y-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-neutral-50 text-neutral-600 border-b border-neutral-200">
+                        <th className="p-2.5 font-semibold">Dish</th>
+                        <th className="p-2.5 font-semibold text-right">Stock</th>
+                        <th className="p-2.5 font-semibold text-right">Pace/Day</th>
+                        <th className="p-2.5 font-semibold text-right">Est. Runway</th>
+                        <th className="p-2.5 font-semibold text-right">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-neutral-100">
+                      {stockoutPredictions.slice(0, 10).map((item) => (
+                        <tr key={item.id}>
+                          <td className="p-2.5 font-semibold text-neutral-900">{item.name}</td>
+                          <td className="p-2.5 text-right font-mono">{item.stockCount}</td>
+                          <td className="p-2.5 text-right font-mono">{item.dailyVelocity}</td>
+                          <td className="p-2.5 text-right font-mono">
+                            {item.daysRemaining !== null ? `${item.daysRemaining}d` : '—'}
+                          </td>
+                          <td className="p-2.5 text-right">
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                item.risk === 'OUT_OF_STOCK' || item.risk === 'CRITICAL'
+                                  ? 'bg-rose-100 text-rose-800'
+                                  : item.risk === 'LOW'
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-emerald-100 text-emerald-800'
+                              }`}
+                            >
+                              {item.risk.replace(/_/g, ' ')}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-6">
+              <div className="bg-white rounded-xl border border-neutral-200 p-5 space-y-3">
+                <div>
+                  <h3 className="text-sm font-bold text-neutral-900">
+                    Ingredient Depletion Runway
+                  </h3>
+                  <p className="text-xs text-neutral-500">
+                    Raw ingredient usage velocity & days until minimum reorder threshold
+                  </p>
+                </div>
+                {ingredientPredictions.length === 0 ? (
+                  <div className="text-xs text-neutral-500 py-6 text-center">
+                    No kitchen ingredient records configured.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-neutral-100 text-xs max-h-52 overflow-y-auto">
+                    {ingredientPredictions.map((ing) => (
+                      <div key={ing.id} className="py-2 flex items-center justify-between gap-2">
+                        <div>
+                          <span className="font-semibold text-neutral-900">{ing.name}</span>
+                          <span className="text-neutral-500 ml-2">
+                            {ing.stockQuantity}
+                            {ing.unit} (min {ing.minThreshold}
+                            {ing.unit})
+                          </span>
+                        </div>
+                        <span className="font-mono text-neutral-700 shrink-0">
+                          {ing.dailyUsage > 0
+                            ? `${ing.dailyUsage}${ing.unit}/day • ${ing.daysUntilThreshold}d to min`
+                            : '0 usage/day'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="bg-white rounded-xl border border-neutral-200 p-5 space-y-3">
+                <div>
+                  <h3 className="text-sm font-bold text-neutral-900">
+                    Upcoming Reservation Load
+                  </h3>
+                  <p className="text-xs text-neutral-500">
+                    Booked party seats relative to {reservationForecast.totalSeats} total dining seats
+                  </p>
+                </div>
+                {!reservationForecast.hasData ? (
+                  <div className="text-xs text-neutral-500 py-4 text-center bg-neutral-50 rounded-lg border border-dashed border-neutral-200">
+                    No upcoming table reservations booked yet.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5 text-xs">
+                    {reservationForecast.byDate.slice(0, 5).map((row) => (
+                      <div key={row.date} className="space-y-1">
+                        <div className="flex justify-between font-semibold">
+                          <span>
+                            {row.date} ({row.bookings} bookings)
+                          </span>
+                          <span className="font-mono">
+                            {row.guests} guests ({row.seatLoadPercent}% capacity)
+                          </span>
+                        </div>
+                        <div className="h-2 bg-neutral-100 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-neutral-900 rounded-full"
+                            style={{ width: `${row.seatLoadPercent}%` }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Optional Gemini AI Strategy Assistant */}
+          <div className="bg-white rounded-xl border border-neutral-200 p-5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-neutral-900">
+                  Optional Gemini Strategy Assistant
+                </h3>
+                <p className="text-xs text-neutral-500">
+                  Gemini API is <strong>not required</strong> for the charts or statistical predictions above. Optionally connect your own key for written strategy notes on live numbers.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowGeminiBox((prev) => !prev)}
+                className="px-3 py-1.5 rounded-lg border border-neutral-300 hover:bg-neutral-50 text-xs font-semibold cursor-pointer shrink-0"
+              >
+                {showGeminiBox ? 'Hide Gemini Panel' : 'Connect Gemini Key (Optional)'}
+              </button>
+            </div>
+
+            {showGeminiBox && (
+              <form onSubmit={handleAskGemini} className="pt-2 border-t border-neutral-100 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <input
+                    type="password"
+                    placeholder="Paste Gemini API key (kept only in this browser session)"
+                    value={geminiApiKey}
+                    onChange={(e) => setGeminiApiKey(e.target.value)}
+                    className="px-3 py-2 rounded-lg border border-neutral-300 text-xs"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Optional question (e.g. Which items should we prep extra for dinner?)"
+                    value={geminiQuestion}
+                    onChange={(e) => setGeminiQuestion(e.target.value)}
+                    className="px-3 py-2 rounded-lg border border-neutral-300 text-xs"
+                  />
+                </div>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="submit"
+                    disabled={geminiLoading}
+                    className="px-4 py-2 bg-neutral-900 hover:bg-neutral-800 text-white rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    {geminiLoading ? 'Analyzing Live Snapshot...' : 'Generate Gemini Summary'}
+                  </button>
+                  {geminiError && <span className="text-xs text-rose-700 font-medium">{geminiError}</span>}
+                </div>
+                {geminiAdvice && (
+                  <div className="p-3.5 rounded-lg bg-neutral-50 border border-neutral-200 text-xs text-neutral-800 whitespace-pre-wrap leading-relaxed">
+                    {geminiAdvice}
+                  </div>
+                )}
+              </form>
+            )}
+          </div>
         </div>
       )}
 
       {/* TAB 2: DISH & CATEGORY ANALYTICS */}
       {activeTab === 'food' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <HorizontalRankBarChart
+              title="Top Selling Dishes (Visual Share)"
+              subtitle="Portions ordered across live kitchen tickets"
+              items={foodMetrics.topSellingDishes}
+              valueKey="quantitySold"
+              labelKey="name"
+              color="#171717"
+              formatValue={(v, it) => `${v} sold (₹${Number(it.revenueGenerated || 0).toFixed(0)})`}
+              emptyMessage="No dish sales recorded yet."
+            />
+
+            <HorizontalRankBarChart
+              title="Category Revenue Distribution"
+              subtitle="Revenue contribution per menu category"
+              items={foodMetrics.categoryStats}
+              valueKey="revenue"
+              labelKey="category"
+              color="#059669"
+              formatValue={(v, it) => `₹${Number(v).toFixed(0)} (${it.quantity} sold)`}
+              emptyMessage="No category revenue recorded yet."
+            />
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className="bg-white rounded-xl border border-neutral-200 p-5 space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-neutral-200">
               <div>
@@ -593,6 +1097,7 @@ export default function AdminAnalytics() {
               </div>
             )}
           </div>
+        </div>
         </div>
       )}
 

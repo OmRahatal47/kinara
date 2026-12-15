@@ -165,6 +165,12 @@ export default function QRCodeModal({ table, onClose, onOpenDineIn }) {
           </button>
         </div>
 
+        {(origin.includes('localhost') || origin.includes('127.0.0.1')) && (
+          <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 text-left">
+            Local preview tip: to scan from a phone on the same Wi-Fi, run <code className="font-mono font-semibold">npm run dev -- --host</code> and open via your computer&apos;s LAN IP instead of localhost.
+          </p>
+        )}
+
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"

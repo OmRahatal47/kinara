@@ -240,25 +240,42 @@ export default function DineInQRPortal({ tableIdParam, tokenParam, onNavigateHom
     );
   }
 
-  // Invalid QR Code State (No Demo/Testing Controls)
+  // Invalid or Missing QR Code State (No Demo/Testing Controls)
   if (!qrSessionContext.validated || !activeTable) {
+    const isMissingParams = !currentTableId && !currentToken;
     const isConnectionIssue =
       qrSessionContext.error && !qrSessionContext.error.includes('Invalid table QR code');
     return (
       <div className="min-h-screen bg-neutral-50 text-neutral-900 flex flex-col items-center justify-center p-4">
         <div className="max-w-md w-full bg-white rounded-xl p-6 border border-neutral-200 shadow-sm text-center space-y-4">
-          <div className="w-12 h-12 bg-rose-50 text-rose-600 rounded-xl flex items-center justify-center mx-auto border border-rose-200">
+          <div
+            className={`w-12 h-12 rounded-xl flex items-center justify-center mx-auto border ${
+              isMissingParams
+                ? 'bg-neutral-100 text-neutral-800 border-neutral-200'
+                : 'bg-rose-50 text-rose-600 border-rose-200'
+            }`}
+          >
             <QrCode className="w-6 h-6" />
           </div>
           <div className="space-y-1">
             <h1 className="text-lg font-bold text-neutral-900">Kokan Kinara</h1>
-            <h2 className="text-base font-semibold text-rose-700">
-              {isConnectionIssue ? qrSessionContext.error : 'Invalid table QR code.'}
+            <h2
+              className={`text-base font-semibold ${
+                isMissingParams ? 'text-neutral-900' : 'text-rose-700'
+              }`}
+            >
+              {isConnectionIssue
+                ? qrSessionContext.error
+                : isMissingParams
+                  ? 'Scan Your Table QR Code'
+                  : 'Invalid table QR code.'}
             </h2>
             <p className="text-xs text-neutral-500">
               {isConnectionIssue
                 ? 'Please verify backend connectivity or try scanning again.'
-                : 'Please scan the official QR code placed on your dining table to open the menu.'}
+                : isMissingParams
+                  ? 'Point your phone camera at the QR code placed on your dining table to open the menu and send orders directly to our kitchen.'
+                  : 'Please scan the official QR code placed on your dining table to open the menu.'}
             </p>
           </div>
           {onNavigateHome && (

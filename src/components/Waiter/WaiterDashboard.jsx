@@ -43,6 +43,9 @@ export default function WaiterDashboard() {
   const [qrModalTable, setQrModalTable] = useState(null);
   const [floorFeedback, setFloorFeedback] = useState(null);
   const [busyTableId, setBusyTableId] = useState(null);
+  const [reservationFeedback, setReservationFeedback] = useState(null);
+  const [busyResId, setBusyResId] = useState(null);
+  const [resTableOverrides, setResTableOverrides] = useState({});
 
   // Staff Order Pad State
   const [walkInTableId, setWalkInTableId] = useState(tables[0]?.id || 'T1');
@@ -152,8 +155,23 @@ export default function WaiterDashboard() {
   };
 
   const handleCheckInGuest = async (resId, assignedTableId) => {
-    const tableToUse = assignedTableId || tables[0]?.id || 'T1';
-    await updateReservationStatus(resId, 'CHECKED_IN', { assignedTableId: tableToUse });
+    const tableToUse = resTableOverrides[resId] || assignedTableId || tables[0]?.id || 'T1';
+    setReservationFeedback(null);
+    setBusyResId(resId);
+    const res = await updateReservationStatus(resId, 'CHECKED_IN', { assignedTableId: tableToUse });
+    setBusyResId(null);
+    if (res?.success) {
+      const matchedTable = tables.find((t) => t.id === tableToUse);
+      setReservationFeedback({
+        type: 'success',
+        text: `Checked in Reservation #${resId} to Table ${matchedTable?.number || tableToUse}.`
+      });
+    } else {
+      setReservationFeedback({
+        type: 'error',
+        text: res?.error || 'Could not check in reservation.'
+      });
+    }
   };
 
   const handleMarkTableOccupied = async (table) => {
@@ -751,53 +769,95 @@ export default function WaiterDashboard() {
       {/* RESERVATIONS */}
       {activeTab === 'RESERVATIONS' && (
         <div className="space-y-4">
+          {reservationFeedback && (
+            <div
+              className={`p-3 rounded-lg border text-xs font-medium flex items-center justify-between gap-2 ${
+                reservationFeedback.type === 'success'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-rose-50 border-rose-200 text-rose-700'
+              }`}
+            >
+              <span>{reservationFeedback.text}</span>
+              <button
+                type="button"
+                onClick={() => setReservationFeedback(null)}
+                className="text-current/70 hover:text-current font-bold px-1.5 cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
           {arrivingReservations.length === 0 ? (
             <div className="text-center py-12 bg-white rounded-xl border border-neutral-200 text-xs text-neutral-500">
               No reservations.
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {arrivingReservations.map((res) => (
-                <div
-                  key={res.id}
-                  className="bg-white rounded-xl border border-neutral-200 p-4 space-y-3"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono text-xs font-bold text-neutral-500">#{res.id}</span>
-                    <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-neutral-100 text-neutral-800">
-                      {res.status}
-                    </span>
-                  </div>
-                  <div>
-                    <h4 className="font-bold text-sm text-neutral-900">{res.customerName}</h4>
-                    <p className="text-xs text-neutral-500">{res.customerPhone}</p>
-                  </div>
-                  <div className="bg-neutral-50 rounded-lg p-2.5 text-xs text-neutral-700 space-y-1">
-                    <div className="flex justify-between">
-                      <span>Date & Time:</span>
-                      <span className="font-semibold">
-                        {res.reservationDate} at {res.timeSlot}
-                      </span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>Guests:</span>
-                      <span className="font-semibold">
-                        {res.guestCount} ({res.seatingPreference})
-                      </span>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleCheckInGuest(res.id, res.assignedTableId)}
-                    className="w-full bg-neutral-900 hover:bg-neutral-800 text-white font-semibold py-2 rounded-lg text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+              {arrivingReservations.map((res) => {
+                const selectedTblId = resTableOverrides[res.id] || res.assignedTableId || tables[0]?.id || 'T1';
+                const selectedTblObj = tables.find((t) => t.id === selectedTblId);
+                return (
+                  <div
+                    key={res.id}
+                    className="bg-white rounded-xl border border-neutral-200 p-4 space-y-3"
                   >
-                    <UserCheck className="w-4 h-4" />
-                    <span>
-                      Check In {res.tableNumber ? `(Table ${res.tableNumber})` : ''}
-                    </span>
-                  </button>
-                </div>
-              ))}
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono text-xs font-bold text-neutral-500">#{res.id}</span>
+                      <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-neutral-100 text-neutral-800">
+                        {res.status}
+                      </span>
+                    </div>
+                    <div>
+                      <h4 className="font-bold text-sm text-neutral-900">{res.customerName}</h4>
+                      <p className="text-xs text-neutral-500">{res.customerPhone}</p>
+                    </div>
+                    <div className="bg-neutral-50 rounded-lg p-2.5 text-xs text-neutral-700 space-y-1">
+                      <div className="flex justify-between">
+                        <span>Date & Time:</span>
+                        <span className="font-semibold">
+                          {res.reservationDate} at {res.timeSlot}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>Guests:</span>
+                        <span className="font-semibold">
+                          {res.guestCount} ({res.seatingPreference})
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-neutral-200/80">
+                        <span>Check-In Table:</span>
+                        <select
+                          value={selectedTblId}
+                          onChange={(e) =>
+                            setResTableOverrides((prev) => ({ ...prev, [res.id]: e.target.value }))
+                          }
+                          className="px-2 py-0.5 rounded border border-neutral-300 bg-white text-xs font-semibold text-neutral-900"
+                        >
+                          {tables.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              Table {t.number} ({t.status})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busyResId === res.id}
+                      onClick={() => handleCheckInGuest(res.id, selectedTblId)}
+                      className="w-full bg-neutral-900 hover:bg-neutral-800 text-white font-semibold py-2 rounded-lg text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <UserCheck className="w-4 h-4" />
+                      <span>
+                        {busyResId === res.id
+                          ? 'Checking In...'
+                          : `Check In (Table ${selectedTblObj?.number || res.tableNumber || selectedTblId})`}
+                      </span>
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

@@ -48,30 +48,20 @@ export default function AuthPage({ initialRole = 'customer', onBackToHome, onAut
   }, [initialRole]);
 
   const roles = [
-    { id: 'customer', label: 'Guest', domain: '@gmail.com', icon: UtensilsCrossed, hint: 'Dine-In & Reservations' },
-    { id: 'waiter', label: 'Waiter', domain: '@waiter.com', icon: Coffee, hint: 'Floor & Table Service' },
-    { id: 'kitchen', label: 'Chef', domain: '@staff.com', icon: ChefHat, hint: 'Kitchen Display' },
-    { id: 'cashier', label: 'Cashier', domain: '@cashier.com', icon: CreditCard, hint: 'Billing & Payments' },
-    { id: 'manager', label: 'Manager', domain: '@admin.com', icon: ShieldCheck, hint: 'Restaurant Operations' },
-    { id: 'admin', label: 'Admin', domain: '@admin.com', icon: BarChart3, hint: 'System Administration' }
+    { id: 'customer', label: 'Guest', icon: UtensilsCrossed, hint: 'Dine-In & Reservations' },
+    { id: 'waiter', label: 'Waiter', icon: Coffee, hint: 'Floor & Table Service' },
+    { id: 'kitchen', label: 'Chef', icon: ChefHat, hint: 'Kitchen Display' },
+    { id: 'cashier', label: 'Cashier', icon: CreditCard, hint: 'Billing & Payments' },
+    { id: 'manager', label: 'Manager', icon: ShieldCheck, hint: 'Restaurant Operations' },
+    { id: 'admin', label: 'Admin', icon: BarChart3, hint: 'System Administration' }
   ];
 
   const currentRole = roles.find((r) => r.id === selectedRole) || roles[0];
-
-  const handleApplyDomain = () => {
-    const username = email.split('@')[0] || 'staff';
-    setEmail(`${username}${currentRole.domain}`);
-  };
 
   const handleRoleChange = (roleId) => {
     setSelectedRole(roleId);
     setErrorMsg('');
     setSuccessMsg('');
-    const target = roles.find((r) => r.id === roleId);
-    if (email && target) {
-      const username = email.split('@')[0];
-      setEmail(`${username}${target.domain}`);
-    }
   };
 
   const handleSubmit = async (e) => {
@@ -281,22 +271,13 @@ export default function AuthPage({ initialRole = 'customer', onBackToHome, onAut
             )}
 
             <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-xs font-semibold text-neutral-700">Email Address</label>
-                <button
-                  type="button"
-                  onClick={handleApplyDomain}
-                  className="text-[11px] text-neutral-600 hover:underline font-medium cursor-pointer"
-                >
-                  Use {currentRole.domain}
-                </button>
-              </div>
+              <label className="text-xs font-semibold text-neutral-700 mb-1 block">Email Address</label>
               <div className="relative">
                 <Mail size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400" />
                 <input
                   type="email"
                   required
-                  placeholder={`name${currentRole.domain}`}
+                  placeholder="Enter email address"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   className="w-full pl-10 pr-4 py-2.5 bg-white border border-neutral-300 rounded-lg text-sm"

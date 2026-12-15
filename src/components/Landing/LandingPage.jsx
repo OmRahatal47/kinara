@@ -34,25 +34,28 @@ export default function LandingPage({ onGetStarted, onOpenDineIn, onSelectRole }
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
   // Reservation Form State
+  const localTodayIso = (() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  })();
   const [guestName, setGuestName] = useState('');
   const [guestPhone, setGuestPhone] = useState('');
   const [guestEmail] = useState('');
-  const [bookingDate, setBookingDate] = useState(() => {
-    const today = new Date();
-    return today.toISOString().split('T')[0];
-  });
+  const [bookingDate, setBookingDate] = useState(localTodayIso);
   const [bookingTime, setBookingTime] = useState('19:30');
   const [guestCount, setGuestCount] = useState(2);
   const [seatingPref, setSeatingPref] = useState('Main Coastal Dining Hall');
   const [specialRequests] = useState('');
   const [bookingSuccessData, setBookingSuccessData] = useState(null);
+  const [isBookingSubmitting, setIsBookingSubmitting] = useState(false);
 
   const [bookingError, setBookingError] = useState('');
 
   const handleBookingSubmit = async (e) => {
     e.preventDefault();
-    if (!guestName || !guestPhone) return;
+    if (!guestName || !guestPhone || isBookingSubmitting) return;
     setBookingError('');
+    setIsBookingSubmitting(true);
 
     const res = await createReservation({
       customerName: guestName.trim(),
@@ -65,6 +68,7 @@ export default function LandingPage({ onGetStarted, onOpenDineIn, onSelectRole }
       specialRequests: specialRequests.trim()
     });
 
+    setIsBookingSubmitting(false);
     if (res?.success) {
       setBookingSuccessData(res.reservation);
     } else {
@@ -75,6 +79,7 @@ export default function LandingPage({ onGetStarted, onOpenDineIn, onSelectRole }
   const handleCloseBookingModal = () => {
     setIsBookingModalOpen(false);
     setBookingSuccessData(null);
+    setBookingError('');
   };
 
   const scrollToSection = (id) => {
@@ -728,6 +733,7 @@ export default function LandingPage({ onGetStarted, onOpenDineIn, onSelectRole }
                   <input
                     type="date"
                     required
+                    min={localTodayIso}
                     value={bookingDate}
                     onChange={(e) => setBookingDate(e.target.value)}
                     className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 focus:border-[#0c1f38] bg-neutral-50 text-neutral-900 font-mono"
@@ -782,9 +788,10 @@ export default function LandingPage({ onGetStarted, onOpenDineIn, onSelectRole }
               <div className="pt-2">
                 <button
                   type="submit"
-                  className="w-full py-3.5 rounded-full bg-[#0c1f38] hover:bg-[#16335a] text-white font-black text-xs sm:text-sm uppercase tracking-[0.2em] transition-all cursor-pointer shadow-lg"
+                  disabled={isBookingSubmitting}
+                  className="w-full py-3.5 rounded-full bg-[#0c1f38] hover:bg-[#16335a] text-white font-black text-xs sm:text-sm uppercase tracking-[0.2em] transition-all cursor-pointer shadow-lg disabled:opacity-60"
                 >
-                  Confirm Table Booking
+                  {isBookingSubmitting ? 'Confirming Booking...' : 'Confirm Table Booking'}
                 </button>
               </div>
             </form>
@@ -958,6 +965,12 @@ export default function LandingPage({ onGetStarted, onOpenDineIn, onSelectRole }
                   </p>
                 </div>
 
+                {bookingError && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+                    {bookingError}
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs font-bold">
                   <div>
                     <label className="block text-neutral-700 uppercase mb-1">Full Name *</label>
@@ -990,6 +1003,7 @@ export default function LandingPage({ onGetStarted, onOpenDineIn, onSelectRole }
                     <input
                       type="date"
                       required
+                      min={localTodayIso}
                       value={bookingDate}
                       onChange={(e) => setBookingDate(e.target.value)}
                       className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 focus:border-[#0c1f38] bg-neutral-50 text-neutral-900 font-mono"
@@ -1043,9 +1057,10 @@ export default function LandingPage({ onGetStarted, onOpenDineIn, onSelectRole }
                 <div className="pt-2">
                   <button
                     type="submit"
-                    className="w-full py-3.5 rounded-full bg-[#0c1f38] hover:bg-[#16335a] text-white font-black text-xs uppercase tracking-[0.2em] transition-all cursor-pointer shadow-lg"
+                    disabled={isBookingSubmitting}
+                    className="w-full py-3.5 rounded-full bg-[#0c1f38] hover:bg-[#16335a] text-white font-black text-xs uppercase tracking-[0.2em] transition-all cursor-pointer shadow-lg disabled:opacity-60"
                   >
-                    Confirm Table Booking
+                    {isBookingSubmitting ? 'Confirming Booking...' : 'Confirm Table Booking'}
                   </button>
                 </div>
               </form>

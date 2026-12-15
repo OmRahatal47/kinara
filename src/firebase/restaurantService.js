@@ -2064,8 +2064,20 @@ export const callCreateValidatedReservation = async (payload = {}) => {
     throw makeServiceError('Guest count must be between 1 and 20.', 'invalid-argument');
   }
 
-  const reqDate = new Date(`${reservationDate}T23:59:59`);
-  if (Number.isNaN(reqDate.getTime()) || reqDate < new Date(new Date().toDateString())) {
+  const dateParts = String(reservationDate || '').split('-').map(Number);
+  const slotMatch = String(timeSlot || '').trim().match(/^(\d{1,2}):(\d{2})/);
+  const reqSlotDate =
+    dateParts.length === 3 && dateParts.every(Number.isFinite)
+      ? new Date(
+          dateParts[0],
+          dateParts[1] - 1,
+          dateParts[2],
+          slotMatch ? Number(slotMatch[1]) : 23,
+          slotMatch ? Number(slotMatch[2]) : 59,
+          0
+        )
+      : new Date(`${reservationDate}T23:59:59`);
+  if (Number.isNaN(reqSlotDate.getTime()) || reqSlotDate < new Date()) {
     throw makeServiceError('Cannot book reservations in the past.', 'invalid-argument');
   }
 
@@ -2077,17 +2089,19 @@ export const callCreateValidatedReservation = async (payload = {}) => {
   }
 
   const sortedTables = [...allTables].sort((a, b) => Number(a.capacity) - Number(b.capacity));
-  const pref = String(seatingPreference || '').toLowerCase();
-  const matching = sortedTables.filter(
-    (t) =>
-      Number(t.capacity) >= guests &&
-      (!pref || pref === 'any available' || String(t.section || '').toLowerCase().includes(pref))
-  );
-  const pool = matching.length > 0 ? matching : sortedTables.filter((t) => Number(t.capacity) >= guests);
+  const capableTables = sortedTables.filter((t) => Number(t.capacity) >= guests);
 
-  if (pool.length === 0) {
+  if (capableTables.length === 0) {
     throw makeServiceError(`No table available with capacity for ${guests} guests.`, 'failed-precondition');
   }
+
+  const pref = String(seatingPreference || '').toLowerCase();
+  const matching =
+    !pref || pref === 'any available'
+      ? capableTables
+      : capableTables.filter((t) => String(t.section || '').toLowerCase().includes(pref));
+  const matchingIds = new Set(matching.map((t) => t.id));
+  const pool = [...matching, ...capableTables.filter((t) => !matchingIds.has(t.id))];
 
   const reservation = await runTransaction(db, async (tx) => {
     const slotKey = String(timeSlot).replace(/[:\s]/g, '-');
@@ -2182,20 +2196,63 @@ export const callUpdateValidatedReservationStatus = async ({
       throw makeServiceError('Only floor staff can update this reservation status.', 'permission-denied');
     }
 
+    const oldTableId = rData.assignedTableId ? resolveTableDocId(rData.assignedTableId) : null;
+    const effectiveTableId = resolveTableDocId(assignedTableId || rData.assignedTableId || '');
+    const slotKey = String(rData.timeSlot || '').replace(/[:\s]/g, '-');
+    const newLockId =
+      effectiveTableId && rData.reservationDate && slotKey
+        ? `${effectiveTableId}__${rData.reservationDate}__${slotKey}`
+        : null;
+
     const releaseLock = ['CANCELLED', 'REJECTED', 'NO_SHOW', 'COMPLETED'].includes(nextStatus);
+    const migrateLock = isStaff && nextStatus === 'CONFIRMED' && newLockId && newLockId !== rData.lockDocId;
+
     const lockRef = rData.lockDocId ? doc(db, RESERVATION_LOCKS_COL, rData.lockDocId) : null;
-    const lockSnap = releaseLock && lockRef ? await tx.get(lockRef) : null;
+    const lockSnap = (releaseLock || migrateLock) && lockRef ? await tx.get(lockRef) : null;
+
+    const newLockRef = migrateLock ? doc(db, RESERVATION_LOCKS_COL, newLockId) : null;
+    const newLockSnap = newLockRef ? await tx.get(newLockRef) : null;
 
     let tblSnap = null;
     let tokSnap = null;
     let tokRef = null;
-    const targetTableId = assignedTableId || rData.assignedTableId;
-    if (nextStatus === 'CHECKED_IN' && isStaff && targetTableId) {
-      tblSnap = await tx.get(doc(db, TABLES_COL, resolveTableDocId(targetTableId)));
+    if (isStaff && effectiveTableId) {
+      tblSnap = await tx.get(doc(db, TABLES_COL, effectiveTableId));
       if (tblSnap.exists() && tblSnap.data().qrToken) {
         tokRef = doc(db, TABLE_TOKENS_COL, tblSnap.data().qrToken);
         tokSnap = await tx.get(tokRef);
       }
+    }
+
+    let oldTblSnap = null;
+    let oldTokSnap = null;
+    let oldTokRef = null;
+    if (isStaff && oldTableId && effectiveTableId && oldTableId !== effectiveTableId) {
+      oldTblSnap = await tx.get(doc(db, TABLES_COL, oldTableId));
+      if (oldTblSnap.exists() && oldTblSnap.data().qrToken) {
+        oldTokRef = doc(db, TABLE_TOKENS_COL, oldTblSnap.data().qrToken);
+        oldTokSnap = await tx.get(oldTokRef);
+      }
+    }
+
+    if (nextStatus === 'CHECKED_IN' && isStaff) {
+      if (!tblSnap?.exists()) {
+        throw makeServiceError('Assigned table not found for check-in.', 'not-found');
+      }
+      const tblCheck = tblSnap.data();
+      if (tblCheck.activeSessionId || tblCheck.status === 'occupied' || tblCheck.status === 'billed') {
+        throw makeServiceError(
+          `Table ${tblCheck.number} is currently ${tblCheck.status}. Please assign an available table.`,
+          'failed-precondition'
+        );
+      }
+    }
+
+    if (migrateLock && newLockSnap?.exists() && newLockSnap.data().reservationId !== reservationId) {
+      throw makeServiceError(
+        `Table ${tblSnap?.data()?.number || effectiveTableId} is already reserved on ${rData.reservationDate} at ${rData.timeSlot}.`,
+        'failed-precondition'
+      );
     }
 
     // PHASE 2
@@ -2203,13 +2260,55 @@ export const callUpdateValidatedReservationStatus = async ({
       status: nextStatus,
       updatedAt: serverTimestamp()
     };
-    if (assignedTableId) updateData.assignedTableId = assignedTableId;
+    if (effectiveTableId && (assignedTableId || tblSnap?.exists())) {
+      updateData.assignedTableId = effectiveTableId;
+      if (tblSnap?.exists()) {
+        updateData.tableNumber = Number(tblSnap.data().number);
+      }
+    }
+    if (migrateLock && newLockId) {
+      updateData.lockDocId = newLockId;
+    }
     if (rejectionReason) updateData.rejectionReason = rejectionReason;
     if (cancelReason) updateData.cancelReason = cancelReason;
     tx.update(resRef, updateData);
 
-    if (lockSnap?.exists()) {
+    if (releaseLock && lockSnap?.exists()) {
       tx.delete(lockRef);
+    } else if (migrateLock) {
+      if (lockSnap?.exists()) {
+        tx.delete(lockRef);
+      }
+      tx.set(newLockRef, {
+        reservationId: String(reservationId),
+        tableId: effectiveTableId,
+        tableNumber: tblSnap?.exists() ? Number(tblSnap.data().number) : rData.tableNumber || null,
+        reservationDate: rData.reservationDate,
+        timeSlot: rData.timeSlot,
+        createdAt: serverTimestamp()
+      });
+    }
+
+    if (isStaff && nextStatus === 'CONFIRMED') {
+      if (oldTblSnap?.exists() && oldTblSnap.data().status === 'reserved' && !oldTblSnap.data().activeSessionId) {
+        tx.update(oldTblSnap.ref, { status: 'available', updatedAt: serverTimestamp() });
+        if (oldTokRef && oldTokSnap?.exists()) {
+          tx.update(oldTokRef, { status: 'available', updatedAt: serverTimestamp() });
+        }
+      }
+      if (tblSnap?.exists() && tblSnap.data().status === 'available' && !tblSnap.data().activeSessionId) {
+        tx.update(tblSnap.ref, { status: 'reserved', updatedAt: serverTimestamp() });
+        if (tokRef && tokSnap?.exists()) {
+          tx.update(tokRef, { status: 'reserved', updatedAt: serverTimestamp() });
+        }
+      }
+    } else if (isStaff && ['CANCELLED', 'REJECTED', 'NO_SHOW'].includes(nextStatus)) {
+      if (tblSnap?.exists() && tblSnap.data().status === 'reserved' && !tblSnap.data().activeSessionId) {
+        tx.update(tblSnap.ref, { status: 'available', updatedAt: serverTimestamp() });
+        if (tokRef && tokSnap?.exists()) {
+          tx.update(tokRef, { status: 'available', updatedAt: serverTimestamp() });
+        }
+      }
     }
 
     if (nextStatus === 'CHECKED_IN' && tblSnap?.exists() && !tblSnap.data().activeSessionId) {
@@ -2254,7 +2353,7 @@ export const callUpdateValidatedReservationStatus = async ({
 
     writeAuditLogTx(tx, {
       sender: 'Reservations',
-      message: `Reservation #${reservationId} marked ${nextStatus}`,
+      message: `Reservation #${reservationId} marked ${nextStatus}${tblSnap?.exists() ? ` (Table ${tblSnap.data().number})` : ''}`,
       type: nextStatus === 'CANCELLED' || nextStatus === 'REJECTED' ? 'warning' : 'success',
       actorUid: actor.uid
     });

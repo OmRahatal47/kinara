@@ -67,6 +67,8 @@ export default function SystemManager() {
   const [targetAssignTableId, setTargetAssignTableId] = useState(tables[0]?.id || 'T1');
   const [rejectModalRes, setRejectModalRes] = useState(null);
   const [rejectionReason, setRejectionReason] = useState('');
+  const [resActionError, setResActionError] = useState('');
+  const [resSubmitting, setResSubmitting] = useState(false);
 
   // Menu Add / Edit modal
   const [menuCategoryFilter, setMenuCategoryFilter] = useState('All');
@@ -827,6 +829,17 @@ export default function SystemManager() {
                         <span>Table {res.tableNumber}</span>
                       </div>
                     )}
+                    {res.seatingPreference && (
+                      <div className="flex justify-between text-neutral-500">
+                        <span>Seating:</span>
+                        <span>{res.seatingPreference}</span>
+                      </div>
+                    )}
+                    {res.specialRequests && (
+                      <p className="pt-1 border-t border-neutral-200 text-neutral-600 italic">
+                        "{res.specialRequests}"
+                      </p>
+                    )}
                   </div>
 
                   {res.status === 'PENDING' && (
@@ -834,6 +847,7 @@ export default function SystemManager() {
                       <button
                         type="button"
                         onClick={() => {
+                          setResActionError('');
                           setAssignTableModalRes(res);
                           setTargetAssignTableId(res.assignedTableId || tables[0]?.id || 'T1');
                         }}
@@ -843,10 +857,36 @@ export default function SystemManager() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setRejectModalRes(res)}
+                        onClick={() => {
+                          setResActionError('');
+                          setRejectModalRes(res);
+                        }}
                         className="bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold py-1.5 rounded-lg text-xs cursor-pointer"
                       >
                         Reject
+                      </button>
+                    </div>
+                  )}
+
+                  {res.status === 'CONFIRMED' && (
+                    <div className="grid grid-cols-2 gap-2 pt-2 border-t border-neutral-100">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setResActionError('');
+                          setAssignTableModalRes(res);
+                          setTargetAssignTableId(res.assignedTableId || tables[0]?.id || 'T1');
+                        }}
+                        className="bg-neutral-100 hover:bg-neutral-200 text-neutral-800 font-semibold py-1.5 rounded-lg text-xs cursor-pointer"
+                      >
+                        Reassign Table
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => updateReservationStatus(res.id, 'CANCELLED', { cancelReason: 'Cancelled by manager' })}
+                        className="bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold py-1.5 rounded-lg text-xs cursor-pointer"
+                      >
+                        Cancel Booking
                       </button>
                     </div>
                   )}
@@ -1374,18 +1414,30 @@ export default function SystemManager() {
       {assignTableModalRes && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <form
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
-              updateReservationStatus(assignTableModalRes.id, 'CONFIRMED', {
+              setResActionError('');
+              setResSubmitting(true);
+              const res = await updateReservationStatus(assignTableModalRes.id, 'CONFIRMED', {
                 assignedTableId: targetAssignTableId
               });
-              setAssignTableModalRes(null);
+              setResSubmitting(false);
+              if (res?.success) {
+                setAssignTableModalRes(null);
+              } else {
+                setResActionError(res?.error || 'Could not confirm reservation.');
+              }
             }}
             className="bg-white rounded-xl max-w-sm w-full p-5 space-y-4 shadow-xl border border-neutral-200"
           >
             <h3 className="font-bold text-sm text-neutral-900">
-              Confirm Reservation #{assignTableModalRes.id}
+              {assignTableModalRes.status === 'CONFIRMED' ? 'Reassign Table' : 'Confirm Reservation'} #{assignTableModalRes.id}
             </h3>
+            {resActionError && (
+              <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
+                {resActionError}
+              </div>
+            )}
             <div>
               <label className="block text-xs font-semibold text-neutral-700 mb-1">
                 Assign Table
@@ -1405,16 +1457,20 @@ export default function SystemManager() {
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setAssignTableModalRes(null)}
+                onClick={() => {
+                  setResActionError('');
+                  setAssignTableModalRes(null);
+                }}
                 className="px-3.5 py-2 text-xs font-semibold text-neutral-600 hover:bg-neutral-100 rounded-lg cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg cursor-pointer"
+                disabled={resSubmitting}
+                className="px-4 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg cursor-pointer disabled:opacity-50"
               >
-                Confirm
+                {resSubmitting ? 'Saving...' : 'Confirm'}
               </button>
             </div>
           </form>
@@ -1425,17 +1481,31 @@ export default function SystemManager() {
       {rejectModalRes && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <form
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
-              updateReservationStatus(rejectModalRes.id, 'REJECTED', { rejectionReason });
-              setRejectModalRes(null);
-              setRejectionReason('');
+              setResActionError('');
+              setResSubmitting(true);
+              const res = await updateReservationStatus(rejectModalRes.id, 'REJECTED', {
+                rejectionReason
+              });
+              setResSubmitting(false);
+              if (res?.success) {
+                setRejectModalRes(null);
+                setRejectionReason('');
+              } else {
+                setResActionError(res?.error || 'Could not reject reservation.');
+              }
             }}
             className="bg-white rounded-xl max-w-sm w-full p-5 space-y-4 shadow-xl border border-neutral-200"
           >
             <h3 className="font-bold text-sm text-neutral-900">
               Reject Reservation #{rejectModalRes.id}
             </h3>
+            {resActionError && (
+              <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
+                {resActionError}
+              </div>
+            )}
             <div>
               <label className="block text-xs font-semibold text-neutral-700 mb-1">Reason *</label>
               <textarea
@@ -1449,16 +1519,20 @@ export default function SystemManager() {
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setRejectModalRes(null)}
+                onClick={() => {
+                  setResActionError('');
+                  setRejectModalRes(null);
+                }}
                 className="px-3.5 py-2 text-xs font-semibold text-neutral-600 hover:bg-neutral-100 rounded-lg cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white rounded-lg cursor-pointer"
+                disabled={resSubmitting}
+                className="px-4 py-2 text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white rounded-lg cursor-pointer disabled:opacity-50"
               >
-                Reject
+                {resSubmitting ? 'Saving...' : 'Reject'}
               </button>
             </div>
           </form>
